@@ -1,0 +1,69 @@
+name: MINI_WEB_PR_CI
+
+on:
+  pull_request:
+    branches:
+      - "main"
+    paths:
+      - 'time_limits/**'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v2
+      - name: Set up Node.js
+        uses: actions/setup-node@v2
+        with:
+          node-version: '22.x'
+      - name: Install jq
+        run: sudo apt-get update && sudo apt-get install -y jq
+      - name: Check for changes
+        id: changed-files-yaml
+        uses: tj-actions/changed-files@v44
+        with:
+          files_yaml: |
+            time_limits:
+              - time_limits/**
+
+      - name: Build and package
+        id: build-and-package
+        if: steps.changed-files-yaml.outputs.time_limits_any_changed== 'true'
+        run: |
+          PROJECTS=("time_limits")
+          targets=()
+          commit_message="pr#${{ github.event.pull_request.number }}\n\n"
+          for PROJECT in "${PROJECTS[@]}"; do
+            # check if project has changed
+            if [ "$(${changed-files-yaml.outputs.time_limits_any_changed})" = "true" ]; then
+              echo "$PROJECT has changed"
+              cd $PROJECT
+              npm ci
+              npm run build
+              rm -rf $PROJECT.tar.gz
+              tar -czf $PROJECT.tar.gz dist/*
+              targets+="$PROJECT/$PROJECT.tar.gz "
+              version=$(jq -r '.version' package.json)
+              commit_message+="upgrade $PROJECT to v$version\n"
+              cd ..
+            else
+              echo "$PROJECT has not changed"
+            fi
+          done
+          echo "commit_message=$(echo $commit_message)" >> "$GITHUB_OUTPUT"
+          echo "targets=$(echo ${targets[@]})" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to external repository fireupgrade
+        uses: melvinto/github-action-push-to-another-repository@main
+        env:
+          API_TOKEN_GITHUB: ${{ secrets.TOKEN_TO_PUBLIC_REPO }}
+        with:
+          destination-github-username: caixingcheng
+          destination-repository-name: testB
+          target-branch: staging
+          files: |
+            ${for target in steps.build-and-package.outputs.targets; do echo "-$target"; done}
+          append-only: true
+          commit-message: ${{ steps.build-and-package.outputs.commit_message }}
